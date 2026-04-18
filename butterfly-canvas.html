@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Butterfly · Particle Light</title>
+<style>
+  *{margin:0;padding:0;}
+  html,body{width:100%;height:100%;background:#000;overflow:hidden;}
+  canvas{display:block;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+/*
+ * BUTTERFLY PARTICLE CANVAS
+ * Three layers: outline (3000), sparkle (5000), streaks (80)
+ * All rendered with globalCompositeOperation = 'lighter'
+ * for genuine additive light bloom.
+ *
+ * Wing curves are parametric swallowtail — t ∈ [0,π] traces
+ * the full boundary of each wing panel. Math coords (Y-up)
+ * are flipped to canvas coords via m2c().
+ */
+
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+
+let W, H, CX, CY, SC;
+let hover = false, time = 0;
+
+const PAL = {
+  white : '#ffffff',
+  lav   : '#cc88ff',
+  mid   : '#8833ee',
+  deep  : '#4400aa',
+  body  : '#cc66ff',
+  streak: '#9933ff',
+};
+
+let outline = [], sparkle = [], streaks = [];
+
+/* ── Wing parametric curves (math Y-up) ────────────────────
+   t ∈ [0,π] traces the full wing boundary outline.
+   side = +1 right, -1 left (mirror symmetry).           */
+
+function upperWing(t, side) {
+  return {
+    x:  side * (1.5 * Math.sin(t) + 0.5 * Math.sin(3 * t)),
+    y:          1.2 * Math.cos(t) - 0.3 * Math.cos(2 * t) - 0.1 * Math.cos(3 * t),
+  };
+}
+
+function lowerWing(t, side) {
+  return {
+    x:  side * (0.8 * Math.sin(t) + 0.2 * Math.sin(2 * t)),
+    y: -0.6 - (0.6 * Math.cos(t) - 0.1 * Math.cos(2 * t)),
+  };
+}
+
+/* Convert math coords → canvas coords (flip Y) */
+function m2c(mx, my) {
+  return [CX + mx * SC, CY - my * SC];
+}
+
+/* Color by normalized distance from body center */
+function wingCol(d) {
+  if (d < 0.18) return PAL.white;
+  if (d < 0.45) return PAL.lav;
+  if (d < 0.72) return PAL.mid;
+  return PAL.deep;
+}
+
+/* ── Init: build all particle arrays ───────────────────── */
+function init() {
+  W  = canvas.width  = window.innerWidth;
+  H  = canvas.height = window.innerHeight;
+  CX = W * 0.5;
+  CY = H * 0.44; // slightly above centre — room for falling streaks
+
+  /* Upper wing y spans [−1.4, 0.8] = 2.2 units; x spans ±2.0.
+     Target: butterfly fills 68% of canvas height.          */
+  SC = Math.min((H * 0.68) / 2.2, (W * 0.55) / 4.0);
+
+  outline = []; sparkle = []; streaks = [];
+
+  /* ── LAYER 1: Outline particles — trace wing edges ───── */
+  for (const side of [-1, 1]) {
+    // Upper wing: 900 × 2 sides = 1800
+    for (let k = 0; k < 900; k++) {
+      const t = Math.random() * Math.PI;
+      const p = upperWing(t, side);
+      const d = Math.hypot(p.x, p.y) / 2.0;
+      const [cx, cy] = m2c(
+        p.x + (Math.random() - 0.5) * 0.05,
+        p.y + (Math.random() - 0.5) * 0.05
+      );
+      outline.push({ x:cx, y:cy, r: 0.8 + Math.random() * 1.4,
+        col: wingCol(d), a: 0.50 + d * 0.50 });
+    }
+    // Lower wing: 600 × 2 sides = 1200  (total outline = 3000)
+    for (let k = 0; k < 600; k++) {
+      const t = Math.random() * Math.PI;
+      const p = lowerWing(t, side);
+      const d = Math.min(1, Math.hypot(p.x, p.y + 0.85) * 0.65 + 0.35);
+      const [cx, cy] = m2c(
+        p.x + (Math.random() - 0.5) * 0.05,
+        p.y + (Math.random() - 0.5) * 0.05
+      );
+      outline.push({ x:cx, y:cy, r: 0.7 + Math.random() * 1.2,
+        col: wingCol(d), a: 0.48 });
+    }
+  }
+
+  /* ── LAYER 2: Sparkle particles — twinkling wing fill ── */
+  const SCOLS = [PAL.white, PAL.lav, PAL.lav, PAL.mid, PAL.mid, PAL.deep];
+  for (let k = 0; k < 5000; k++) {
+    const t    = Math.random() * Math.PI;
+    const s    = Math.sqrt(Math.random()); // bias toward wing edge
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const up   = Math.random() < 0.76;
+
+    let mx, my;
+    if (up) {
+      const b = upperWing(t, side);
+      mx = b.x * s; my = b.y * s;
+    } else {
+      // Scale from lower-wing centroid toward boundary
+      const b = lowerWing(t, side);
+      mx = 0 + (b.x - 0) * s;
+      my = -0.75 + (b.y - (-0.75)) * s;
+    }
+    const [cx, cy] = m2c(mx, my);
+    sparkle.push({ x:cx, y:cy,
+      r:     0.5 + Math.random() * 2.2,
+      col:   SCOLS[Math.floor(Math.random() * SCOLS.length)],
+      phase: Math.random() * 6.283,
+      freq:  0.6 + Math.random() * 2.8,
+    });
+  }
+
+  /* ── LAYER 3: Streaks — fiber-optic falling strands ──── */
+  for (let k = 0; k < 80; k++) {
+    const side = k < 40 ? -1 : 1;
+    const t    = ((k % 40) / 39) * Math.PI;
+    const p    = lowerWing(t, side);
+    const [bx, by] = m2c(p.x, p.y);
+    const maxFall  = 55 + Math.random() * (H * 0.30);
+    streaks.push({
+      bx, by,
+      dots  : 8  + Math.floor(Math.random() * 8),
+      gap   : 5  + Math.random() * 5,
+      offset: -(Math.random() * 60),   // stagger initial emergence
+      speed : 0.3 + Math.random() * 0.5,
+      maxFall,
+      swAmp : 1.5 + Math.random() * 2.5,
+      swFreq: 0.3 + Math.random() * 0.6,
+      phase : Math.random() * 6.283,
+    });
+  }
+}
+
+/* ── Glow: 3 concentric circles per particle ────────────
+   Outer halo (~2% contrib), mid bloom, bright core.
+   Requires ctx.globalCompositeOperation = 'lighter'.   */
+function glow(x, y, r, col, a) {
+  ctx.fillStyle = col;
+  ctx.globalAlpha = Math.min(1, a * 0.035);
+  ctx.beginPath(); ctx.arc(x, y, r * 6.5, 0, 6.283); ctx.fill();
+  ctx.globalAlpha = Math.min(1, a * 0.18);
+  ctx.beginPath(); ctx.arc(x, y, r * 2.3, 0, 6.283); ctx.fill();
+  ctx.globalAlpha = Math.min(1, a * 0.88);
+  ctx.beginPath(); ctx.arc(x, y, r,       0, 6.283); ctx.fill();
+}
+
+/* ── Main render loop ───────────────────────────────────── */
+function render() {
+  time += 0.016;
+
+  /* 1 — Black background */
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  /* 2 — Central purple radial bloom (#330066 core → transparent) */
+  const bloom = ctx.createRadialGradient(CX, CY, 0, CX, CY, SC * 0.95);
+  bloom.addColorStop(0,    'rgba(51,0,102,0.28)');
+  bloom.addColorStop(0.45, 'rgba(20,0,55,0.08)');
+  bloom.addColorStop(1,    'rgba(0,0,0,0)');
+  ctx.fillStyle = bloom;
+  ctx.fillRect(0, 0, W, H);
+
+  /* 3 — Flap transform: ±3% Y scale on 4-second sine cycle */
+  const hMult = hover ? 1.6 : 1.0;
+  const flapY = 1.0 + Math.sin(time * (Math.PI / 2)) * 0.03 * hMult;
+  ctx.save();
+  ctx.translate(CX, CY); ctx.scale(1, flapY); ctx.translate(-CX, -CY);
+  ctx.globalCompositeOperation = 'lighter';
+
+  /* 4 — Upper wing veins: 15 lines from body to wing boundary */
+  ctx.lineWidth = 0.7;
+  for (let v = 0; v <= 14; v++) {
+    const vt = (v / 14) * Math.PI;
+    for (const side of [-1, 1]) {
+      const p = upperWing(vt, side);
+      const [ex, ey] = m2c(p.x, p.y);
+      ctx.globalAlpha = 0.08; ctx.strokeStyle = PAL.mid;
+      ctx.beginPath(); ctx.moveTo(CX, CY); ctx.lineTo(ex, ey); ctx.stroke();
+    }
+  }
+
+  /* 5 — Lower wing veins: 8 lines from lower body to hindwing boundary */
+  for (let v = 0; v <= 8; v++) {
+    const vt = (v / 8) * Math.PI;
+    for (const side of [-1, 1]) {
+      const p = lowerWing(vt, side);
+      const [ex, ey] = m2c(p.x, p.y);
+      const [bx, by] = m2c(0, -0.35);
+      ctx.globalAlpha = 0.06; ctx.strokeStyle = PAL.mid;
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(ex, ey); ctx.stroke();
+    }
+  }
+
+  /* 6 — Outline particles (bright white→violet ring on wing edges) */
+  for (const p of outline) glow(p.x, p.y, p.r, p.col, p.a);
+
+  /* 7 — Sparkle particles (twinkling fill, intensify on hover) */
+  const boost = hover ? 1.55 : 1.0;
+  for (const p of sparkle) {
+    const twk = (0.22 + 0.78 * (0.5 + 0.5 * Math.sin(time * p.freq + p.phase))) * boost;
+    glow(p.x, p.y, p.r, p.col, Math.min(1, twk));
+  }
+
+  /* 8 — Body core: three nested glows at wing junction */
+  glow(CX, CY, SC * 0.055, PAL.white,  0.95);
+  glow(CX, CY, SC * 0.15,  PAL.body,   0.60);
+  glow(CX, CY, SC * 0.38, '#330066',   0.30);
+
+  ctx.restore();
+
+  /* 9 — Streaks: fall freely, outside flap transform ──── */
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const s of streaks) {
+    // Drift downward; reset above base when last dot exits canvas
+    s.offset += s.speed;
+    if (s.by + s.offset > H + 20) s.offset = -(s.dots * s.gap + 15);
+
+    const sway = Math.sin(time * s.swFreq + s.phase) * s.swAmp;
+    for (let d = 0; d < s.dots; d++) {
+      const py = s.by + s.offset + d * s.gap;
+      if (py < s.by - 3 || py > H + 5) continue; // clip to below base
+
+      const fade = Math.pow(1 - d / s.dots, 1.6);
+      const col  = d < 3 ? PAL.white : PAL.streak;
+
+      // Outer halo dot
+      ctx.globalAlpha = fade * 0.12;
+      ctx.fillStyle   = col;
+      ctx.beginPath(); ctx.arc(s.bx + sway, py, fade * 5.5 + 0.5, 0, 6.283); ctx.fill();
+      // Bright core dot
+      ctx.globalAlpha = fade * 0.82;
+      ctx.beginPath(); ctx.arc(s.bx + sway, py, fade * 1.8 + 0.2, 0, 6.283); ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  requestAnimationFrame(render);
+}
+
+/* ── Events ─────────────────────────────────────────────── */
+canvas.addEventListener('mousemove', e => {
+  hover = Math.hypot(e.clientX - CX, e.clientY - CY) < SC * 1.8;
+});
+canvas.addEventListener('mouseleave', () => { hover = false; });
+window.addEventListener('resize', init);
+
+init();
+render();
+</script>
+</body>
+</html>
